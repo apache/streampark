@@ -27,7 +27,6 @@ import org.apache.streampark.console.core.annotation.AppChangeEvent;
 import org.apache.streampark.console.core.annotation.Permission;
 import org.apache.streampark.console.core.assembler.AppLogAssembler;
 import org.apache.streampark.console.core.assembler.FlinkApplicationAssembler;
-import org.apache.streampark.console.core.entity.ApplicationBuildPipeline;
 import org.apache.streampark.console.core.entity.FlinkApplication;
 import org.apache.streampark.console.core.enums.AppExistsStateEnum;
 import org.apache.streampark.console.core.request.app.AppBackupDeleteRequest;
@@ -57,10 +56,8 @@ import org.apache.streampark.console.core.service.application.ApplicationLogServ
 import org.apache.streampark.console.core.service.application.FlinkApplicationActionService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationArtifactService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationBackupService;
-import org.apache.streampark.console.core.service.application.FlinkApplicationBuildPipelineService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
-import org.apache.streampark.flink.packer.pipeline.PipelineStatusEnum;
 
 import org.apache.shiro.authz.annotation.RequiresPermissions;
 
@@ -106,9 +103,6 @@ public class FlinkApplicationController {
     private ResourceService resourceService;
 
     @Autowired
-    private FlinkApplicationBuildPipelineService appBuildPipeService;
-
-    @Autowired
     private FlinkApplicationArtifactService artifactService;
 
     @PostMapping("get")
@@ -117,12 +111,6 @@ public class FlinkApplicationController {
     public RestResponseBody<FlinkAppResponse> get(@Valid FlinkAppIdRequest request) {
         FlinkApplication application = applicationManageService.getApp(request.getId());
         FlinkAppResponse response = FlinkApplicationAssembler.toResponse(application);
-        if (response != null) {
-            PipelineStatusEnum status = appBuildPipeService.getCurrentBuildPipeline(request.getId())
-                .map(ApplicationBuildPipeline::getPipelineStatus)
-                .orElse(PipelineStatusEnum.UNKNOWN);
-            response.setBuildStatus(status.getCode());
-        }
         return RestResponseBody.success(response);
     }
 

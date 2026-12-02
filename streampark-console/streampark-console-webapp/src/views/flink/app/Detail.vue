@@ -17,6 +17,7 @@
 <script setup lang="ts" name="ApplicationDetail">
   import { DeployMode, PipelineStepEnum, ReleaseStateEnum } from '/@/enums/flinkEnum';
   import { useI18n } from '/@/hooks/web/useI18n';
+  import { usePermission } from '/@/hooks/web/usePermission';
   import { fetchAppExternalLink } from '/@/api/setting/externalLink';
   import { ExternalLink } from '/@/api/setting/types/externalLink.type';
   import { useModal } from '/@/components/Modal';
@@ -25,6 +26,7 @@
   import { Icon } from '/@/components/Icon';
   import { useRoute, useRouter } from 'vue-router';
   import { fetchDownloadArtifact, fetchGet, fetchOptionLog, fetchYarn } from '/@/api/flink/app';
+  import { fetchBuildDetail } from '/@/api/flink/flinkBuild';
   import { computed, onUnmounted, reactive, h, ref, onMounted } from 'vue';
   import { useIntervalFn } from '@vueuse/core';
   import { AppListRecord } from '/@/api/flink/app.type';
@@ -50,6 +52,7 @@
   const router = useRouter();
 
   const { t } = useI18n();
+  const { hasPermission } = usePermission();
 
   const appNotRunning = ref(true);
 
@@ -123,6 +126,10 @@
     handleView(app as any);
   }
 
+  const canViewArtifactBuild = computed(() => hasPermission('app:view'));
+  const artifactBuildReadyAppId = ref<string>();
+  let checkingArtifactBuild = false;
+
   const { pause } = useIntervalFn(
     () => {
       handleGetAppInfo();
@@ -149,6 +156,25 @@
     }
     Object.assign(app, res);
     appNotRunning.value = !app.appControl.allowView;
+    if (String(res.id) === route.query.appId) {
+      void refreshArtifactBuildStatus(String(res.id));
+    }
+  }
+
+  async function refreshArtifactBuildStatus(appId: string) {
+    // Download authorization does not depend on access to the build detail endpoint.
+    if (!canViewArtifactBuild.value || checkingArtifactBuild) return;
+
+    checkingArtifactBuild = true;
+    try {
+      const detail = await fetchBuildDetail({ appId }, { background: true }).catch(() => null);
+      if (appId === route.query.appId) {
+        artifactBuildReadyAppId.value =
+          detail?.pipeline?.pipeStatus === PipelineStepEnum.SUCCESS ? appId : undefined;
+      }
+    } finally {
+      checkingArtifactBuild = false;
+    }
   }
 
   async function handleDetailTabs() {
@@ -180,9 +206,10 @@
   const downloadingArtifact = ref(false);
   const artifactBuildUnavailable = computed(
     () =>
+      String(app.id) !== route.query.appId ||
       app.build === true ||
       app.release === ReleaseStateEnum.RELEASING ||
-      app.buildStatus !== PipelineStepEnum.SUCCESS,
+      (canViewArtifactBuild.value && artifactBuildReadyAppId.value !== String(app.id)),
   );
   let artifactDownloadPopup: HTMLElement | null = null;
   let artifactDownloadRequest = 0;

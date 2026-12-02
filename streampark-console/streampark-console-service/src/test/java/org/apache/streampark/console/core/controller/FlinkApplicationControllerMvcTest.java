@@ -24,7 +24,6 @@ import org.apache.streampark.console.core.service.application.ApplicationLogServ
 import org.apache.streampark.console.core.service.application.FlinkApplicationActionService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationArtifactService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationBackupService;
-import org.apache.streampark.console.core.service.application.FlinkApplicationBuildPipelineService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
 
@@ -68,9 +67,6 @@ class FlinkApplicationControllerMvcTest {
 
     @MockBean
     private ResourceService resourceService;
-
-    @MockBean
-    private FlinkApplicationBuildPipelineService appBuildPipeService;
 
     @MockBean
     private FlinkApplicationArtifactService artifactService;

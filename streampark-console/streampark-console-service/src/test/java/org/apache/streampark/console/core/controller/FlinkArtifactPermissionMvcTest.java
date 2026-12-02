@@ -164,7 +164,6 @@ class FlinkArtifactPermissionMvcTest {
 
         FlinkApplicationController controller = new FlinkApplicationController();
         ReflectionTestUtils.setField(controller, "applicationManageService", applications);
-        ReflectionTestUtils.setField(controller, "appBuildPipeService", builds);
         ReflectionTestUtils.setField(controller, "artifactService", artifactService);
         PermissionAspect permission = new PermissionAspect();
         ReflectionTestUtils.setField(permission, "applicationManageService", applications);
@@ -353,16 +352,14 @@ class FlinkArtifactPermissionMvcTest {
     }
 
     @Test
-    void detailReturnsCurrentBuildStatus() throws Exception {
+    void detailDoesNotQueryBuild() throws Exception {
         bindSubject(true);
+        when(application.getBuildStatus()).thenReturn(null);
         pipeline.setPipeStatus(PipelineStatusEnum.RUNNING);
         mvc.perform(post("/flink/app/get").param("id", "101").param("teamId", "10"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.buildStatus").value(PipelineStatusEnum.RUNNING.getCode()));
-        when(builds.getCurrentBuildPipeline(101L)).thenReturn(Optional.empty());
-        mvc.perform(post("/flink/app/get").param("id", "101").param("teamId", "10"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.buildStatus").value(PipelineStatusEnum.UNKNOWN.getCode()));
+            .andExpect(jsonPath("$.data.buildStatus").doesNotExist());
+        verifyNoInteractions(builds);
     }
 
     @Test
