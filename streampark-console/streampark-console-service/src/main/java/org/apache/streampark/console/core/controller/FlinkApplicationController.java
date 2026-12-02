@@ -54,6 +54,7 @@ import org.apache.streampark.console.core.response.flink.FlinkAppResponse;
 import org.apache.streampark.console.core.service.ResourceService;
 import org.apache.streampark.console.core.service.application.ApplicationLogService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationActionService;
+import org.apache.streampark.console.core.service.application.FlinkApplicationArtifactService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationBackupService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
@@ -68,6 +69,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.servlet.http.HttpServletResponse;
 import javax.validation.Valid;
 
 import java.io.File;
@@ -100,6 +102,9 @@ public class FlinkApplicationController {
     @Autowired
     private ResourceService resourceService;
 
+    @Autowired
+    private FlinkApplicationArtifactService artifactService;
+
     @PostMapping("get")
     @Permission(app = "#request.id")
     @RequiresPermissions("app:detail")
@@ -107,6 +112,13 @@ public class FlinkApplicationController {
         FlinkApplication application = applicationManageService.getApp(request.getId());
         FlinkAppResponse response = FlinkApplicationAssembler.toResponse(application);
         return RestResponseBody.success(response);
+    }
+
+    @PostMapping("downloadArtifact")
+    @Permission(app = "#request.id")
+    @RequiresPermissions("app:detail")
+    public void downloadArtifact(@Valid FlinkAppIdRequest request, HttpServletResponse response) throws IOException {
+        artifactService.downloadArtifact(request.getId(), response);
     }
 
     @Permission(team = "#request.teamId")

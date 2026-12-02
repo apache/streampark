@@ -33,6 +33,16 @@ export function fetchBuild(data: {
  * @returns
  * @param data
  */
-export function fetchBuildDetail(data: { appId: string }): Promise<{ pipeline: any; docker: any }> {
-  return defHttp.post({ url: BUILD_API.DETAIL, data });
+export function fetchBuildDetail(
+  data: { appId: string },
+  options?: { background?: boolean },
+): Promise<{ pipeline: any; docker: any }> {
+  const request = { url: BUILD_API.DETAIL, data };
+  if (!options?.background) return defHttp.post(request);
+
+  // Keep normal authentication handling, but let the caller handle polling errors.
+  return defHttp.post(
+    { ...request, validateStatus: (status) => status !== 401 && status !== 403 },
+    { errorMessageMode: 'none' },
+  );
 }
