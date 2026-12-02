@@ -36,6 +36,7 @@ import org.apache.streampark.console.core.service.application.FlinkApplicationBa
 import org.apache.streampark.console.core.service.application.FlinkApplicationBuildPipelineService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
+import org.apache.streampark.console.core.service.application.impl.FlinkApplicationArtifactServiceImpl;
 import org.apache.streampark.console.system.authentication.JWTUtil;
 import org.apache.streampark.console.system.entity.Member;
 import org.apache.streampark.console.system.entity.User;
@@ -162,12 +163,11 @@ class FlinkArtifactPermissionMvcTest {
 
         FlinkApplicationController controller = new FlinkApplicationController(
             applications,
-            builds,
             mock(FlinkApplicationActionService.class),
             mock(FlinkApplicationInfoService.class),
             mock(FlinkApplicationBackupService.class),
             mock(ApplicationLogService.class),
-            resources);
+            new FlinkApplicationArtifactServiceImpl(applications, builds, resources));
         PermissionAspect permission = new PermissionAspect();
         ReflectionTestUtils.setField(permission, "applicationManageService", applications);
         ReflectionTestUtils.setField(permission, "memberService", members);
