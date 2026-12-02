@@ -21,10 +21,8 @@ import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
 
-/** Queries build status and exports artifacts for Flink applications. */
 public interface FlinkApplicationArtifactService {
 
-    int getBuildStatus(Long appId);
-
+    /** Writes the artifacts from the application's current successful build to the response. */
     void downloadArtifact(Long appId, HttpServletResponse response) throws IOException;
 }

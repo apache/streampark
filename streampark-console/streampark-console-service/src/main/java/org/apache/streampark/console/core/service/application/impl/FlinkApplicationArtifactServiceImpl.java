@@ -31,7 +31,7 @@ import org.apache.streampark.flink.packer.pipeline.BuildResult;
 import org.apache.streampark.flink.packer.pipeline.PipelineStatusEnum;
 import org.apache.streampark.flink.packer.pipeline.PipelineTypeEnum;
 
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import javax.servlet.http.HttpServletResponse;
@@ -40,24 +40,18 @@ import java.io.IOException;
 import java.util.Objects;
 
 @Service
-@RequiredArgsConstructor
 public class FlinkApplicationArtifactServiceImpl implements FlinkApplicationArtifactService {
 
     private static final String FOREIGN_BUILD = "The build artifact does not belong to this job.";
 
-    private final FlinkApplicationManageService applicationManageService;
+    @Autowired
+    private FlinkApplicationManageService applicationManageService;
 
-    private final FlinkApplicationBuildPipelineService appBuildPipeService;
+    @Autowired
+    private FlinkApplicationBuildPipelineService appBuildPipeService;
 
-    private final ResourceService resourceService;
-
-    @Override
-    public int getBuildStatus(Long appId) {
-        return appBuildPipeService.getCurrentBuildPipeline(appId)
-            .map(ApplicationBuildPipeline::getPipelineStatus)
-            .orElse(PipelineStatusEnum.UNKNOWN)
-            .getCode();
-    }
+    @Autowired
+    private ResourceService resourceService;
 
     @Override
     public void downloadArtifact(Long appId, HttpServletResponse response) throws IOException {

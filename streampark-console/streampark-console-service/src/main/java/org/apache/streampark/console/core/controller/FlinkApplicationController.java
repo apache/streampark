@@ -27,6 +27,7 @@ import org.apache.streampark.console.core.annotation.AppChangeEvent;
 import org.apache.streampark.console.core.annotation.Permission;
 import org.apache.streampark.console.core.assembler.AppLogAssembler;
 import org.apache.streampark.console.core.assembler.FlinkApplicationAssembler;
+import org.apache.streampark.console.core.entity.ApplicationBuildPipeline;
 import org.apache.streampark.console.core.entity.FlinkApplication;
 import org.apache.streampark.console.core.enums.AppExistsStateEnum;
 import org.apache.streampark.console.core.request.app.AppBackupDeleteRequest;
@@ -51,18 +52,21 @@ import org.apache.streampark.console.core.response.app.AppBackupResponse;
 import org.apache.streampark.console.core.response.app.AppOptLogResponse;
 import org.apache.streampark.console.core.response.flink.FlinkAppDashboardResponse;
 import org.apache.streampark.console.core.response.flink.FlinkAppResponse;
+import org.apache.streampark.console.core.service.ResourceService;
 import org.apache.streampark.console.core.service.application.ApplicationLogService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationActionService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationArtifactService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationBackupService;
+import org.apache.streampark.console.core.service.application.FlinkApplicationBuildPipelineService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
+import org.apache.streampark.flink.packer.pipeline.PipelineStatusEnum;
 
 import org.apache.shiro.authz.annotation.RequiresPermissions;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -80,21 +84,32 @@ import java.util.Map;
 @Slf4j
 @Validated
 @RestController
-@RequiredArgsConstructor
 @RequestMapping("flink/app")
 public class FlinkApplicationController {
 
-    private final FlinkApplicationManageService applicationManageService;
+    @Autowired
+    private FlinkApplicationManageService applicationManageService;
 
-    private final FlinkApplicationActionService applicationActionService;
+    @Autowired
+    private FlinkApplicationActionService applicationActionService;
 
-    private final FlinkApplicationInfoService applicationInfoService;
+    @Autowired
+    private FlinkApplicationInfoService applicationInfoService;
 
-    private final FlinkApplicationBackupService backUpService;
+    @Autowired
+    private FlinkApplicationBackupService backUpService;
 
-    private final ApplicationLogService applicationLogService;
+    @Autowired
+    private ApplicationLogService applicationLogService;
 
-    private final FlinkApplicationArtifactService artifactService;
+    @Autowired
+    private ResourceService resourceService;
+
+    @Autowired
+    private FlinkApplicationBuildPipelineService appBuildPipeService;
+
+    @Autowired
+    private FlinkApplicationArtifactService artifactService;
 
     @PostMapping("get")
     @Permission(app = "#request.id")
@@ -103,7 +118,10 @@ public class FlinkApplicationController {
         FlinkApplication application = applicationManageService.getApp(request.getId());
         FlinkAppResponse response = FlinkApplicationAssembler.toResponse(application);
         if (response != null) {
-            response.setBuildStatus(artifactService.getBuildStatus(request.getId()));
+            PipelineStatusEnum status = appBuildPipeService.getCurrentBuildPipeline(request.getId())
+                .map(ApplicationBuildPipeline::getPipelineStatus)
+                .orElse(PipelineStatusEnum.UNKNOWN);
+            response.setBuildStatus(status.getCode());
         }
         return RestResponseBody.success(response);
     }
@@ -111,9 +129,7 @@ public class FlinkApplicationController {
     @PostMapping("downloadArtifact")
     @Permission(app = "#request.id")
     @RequiresPermissions("app:detail")
-    public void downloadArtifact(
-                                 @Valid FlinkAppIdRequest request,
-                                 HttpServletResponse response) throws IOException {
+    public void downloadArtifact(@Valid FlinkAppIdRequest request, HttpServletResponse response) throws IOException {
         artifactService.downloadArtifact(request.getId(), response);
     }
 

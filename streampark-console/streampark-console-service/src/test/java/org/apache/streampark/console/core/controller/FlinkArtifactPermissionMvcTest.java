@@ -30,11 +30,7 @@ import org.apache.streampark.console.core.enums.AuthenticationType;
 import org.apache.streampark.console.core.enums.ReleaseStateEnum;
 import org.apache.streampark.console.core.enums.UserTypeEnum;
 import org.apache.streampark.console.core.service.ResourceService;
-import org.apache.streampark.console.core.service.application.ApplicationLogService;
-import org.apache.streampark.console.core.service.application.FlinkApplicationActionService;
-import org.apache.streampark.console.core.service.application.FlinkApplicationBackupService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationBuildPipelineService;
-import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationManageService;
 import org.apache.streampark.console.core.service.application.impl.FlinkApplicationArtifactServiceImpl;
 import org.apache.streampark.console.system.authentication.JWTUtil;
@@ -161,13 +157,15 @@ class FlinkArtifactPermissionMvcTest {
             .setBuildResult(new ShadedBuildResponse(home.toString(), home.resolve("job.jar").toString()));
         when(builds.getCurrentBuildPipeline(101L)).thenReturn(Optional.of(pipeline));
 
-        FlinkApplicationController controller = new FlinkApplicationController(
-            applications,
-            mock(FlinkApplicationActionService.class),
-            mock(FlinkApplicationInfoService.class),
-            mock(FlinkApplicationBackupService.class),
-            mock(ApplicationLogService.class),
-            new FlinkApplicationArtifactServiceImpl(applications, builds, resources));
+        FlinkApplicationArtifactServiceImpl artifactService = new FlinkApplicationArtifactServiceImpl();
+        ReflectionTestUtils.setField(artifactService, "applicationManageService", applications);
+        ReflectionTestUtils.setField(artifactService, "appBuildPipeService", builds);
+        ReflectionTestUtils.setField(artifactService, "resourceService", resources);
+
+        FlinkApplicationController controller = new FlinkApplicationController();
+        ReflectionTestUtils.setField(controller, "applicationManageService", applications);
+        ReflectionTestUtils.setField(controller, "appBuildPipeService", builds);
+        ReflectionTestUtils.setField(controller, "artifactService", artifactService);
         PermissionAspect permission = new PermissionAspect();
         ReflectionTestUtils.setField(permission, "applicationManageService", applications);
         ReflectionTestUtils.setField(permission, "memberService", members);
@@ -365,6 +363,18 @@ class FlinkArtifactPermissionMvcTest {
         mvc.perform(post("/flink/app/get").param("id", "101").param("teamId", "10"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.buildStatus").value(PipelineStatusEnum.UNKNOWN.getCode()));
+    }
+
+    @Test
+    void downloadArtifactRejectsDirtyApp() throws Exception {
+        bindSubject(true);
+        when(application.getBuild()).thenReturn(true);
+        mvc.perform(post("/flink/app/downloadArtifact").param("id", "101").param("teamId", "10"))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.status").value("error"))
+            .andExpect(jsonPath("$.code").value(501))
+            .andExpect(jsonPath("$.message").value("The job has changes that require a new build."));
+        verifyNoInteractions(builds);
     }
 
     @Test
