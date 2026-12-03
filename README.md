@@ -66,6 +66,7 @@ Originally named StreamX, the project was renamed StreamPark in August 2022 and 
 ```shell
   curl -L https://streampark.apache.org/quickstart.sh | sh
 ```
+[Watch the quickstart video](https://streampark.apache.org/quickstart.mp4)
 
 ## 🔨 How to Build
 
