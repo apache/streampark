@@ -30,6 +30,7 @@ import org.apache.commons.lang3.StringUtils;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,6 +49,18 @@ public final class SpringProperties {
     private static final String BLOCK_BORDER =
         "********************************************************************";
 
+    /** The canonical key used by Spring conditions and StreamPark configuration consumers. */
+    private static final String DIALECT_KEY = "datasource.dialect";
+
+    private static final String DIALECT_PGSQL = "pgsql";
+
+    /**
+     * Legacy alias kept for backwards compatibility: released versions 2.1.4 through 2.1.7
+     * accept {@code postgresql} in config.yaml, so rejecting it after an upgrade would prevent
+     * existing consoles from starting.
+     */
+    private static final String DIALECT_POSTGRESQL = "postgresql";
+
     /** Returns Spring Boot defaults combined with the external StreamPark configuration file. */
     public static Properties get() {
         Properties springConfig = getSpringConfig();
@@ -64,19 +77,39 @@ public final class SpringProperties {
             .add(ConfigSource.FILE, "conf/config.yaml", userConfiguration.toMap())
             .addSystemProperties()
             .load();
-        GlobalConfiguration.update(configuration);
+        GlobalConfiguration.update(withNormalizedDialect(configuration));
         return springConfig;
     }
 
+    /**
+     * Normalizes the effective dialect once so the Spring environment and the StreamPark
+     * {@link GlobalConfiguration} cannot disagree about it.
+     */
+    private static Configuration withNormalizedDialect(Configuration configuration) {
+        String configured = configuration.toMap().get(DIALECT_KEY);
+        String normalized = normalizeDialect(configured);
+        if (configured == null || configured.equals(normalized)) {
+            return configuration;
+        }
+        return Configuration.builder(configuration)
+            .add(
+                "normalized " + DIALECT_KEY,
+                ConfigSource.RUNTIME,
+                Collections.singletonMap(DIALECT_KEY, normalized))
+            .build();
+    }
+
     private static void dataSourceConfig(Properties userConfig, Properties springConfig) {
-        String dialect = userConfig.getProperty("datasource.dialect", "").trim();
+        String configuredDialect = userConfig.getProperty(DIALECT_KEY, "").trim();
+        String dialect = normalizeDialect(configuredDialect);
         if (StringUtils.isBlank(dialect)) {
             throw failFast(
                 new ExceptionInInitializerError(
-                    "datasource.dialect is required, please check config.yaml, "
+                    DIALECT_KEY
+                        + " is required, please check config.yaml, "
                         + "supported values are: mysql, pgsql, h2"));
         }
-        switch (dialect.toLowerCase()) {
+        switch (dialect) {
             case "mysql":
                 try {
                     Class.forName("com.mysql.cj.jdbc.Driver");
@@ -93,12 +126,12 @@ public final class SpringProperties {
                     }
                 }
                 break;
-            case "pgsql":
+            case DIALECT_PGSQL:
                 // Expose the normalized value to the Spring environment so the PostgreSQL
                 // interceptors in MybatisConfig, which are conditional on
                 // datasource.dialect=pgsql, are registered even when the configured value
-                // carries surrounding whitespace or mixed case.
-                springConfig.put("datasource.dialect", "pgsql");
+                // carries surrounding whitespace, mixed case, or the legacy postgresql alias.
+                springConfig.put(DIALECT_KEY, DIALECT_PGSQL);
                 springConfig.put("spring.datasource.driver-class-name", "org.postgresql.Driver");
                 break;
             case "h2":
@@ -137,9 +170,18 @@ public final class SpringProperties {
                 throw failFast(
                     new UnsupportedOperationException(
                         "Unsupported datasource dialect: "
-                            + dialect
+                            + configuredDialect
                             + ", supported values are: mysql, pgsql, h2"));
         }
+    }
+
+    /**
+     * Resolves the configured dialect to the single canonical value used across Spring and
+     * StreamPark. {@code postgresql} is a backwards-compatible alias for {@code pgsql}.
+     */
+    private static String normalizeDialect(String dialect) {
+        String normalized = dialect == null ? "" : dialect.trim().toLowerCase();
+        return DIALECT_POSTGRESQL.equals(normalized) ? DIALECT_PGSQL : normalized;
     }
 
     private static void mergeConfig(Properties userConfig, Properties springConfig) {

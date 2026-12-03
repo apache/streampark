@@ -17,6 +17,7 @@
 
 package org.apache.streampark.console.base.config;
 
+import org.apache.streampark.common.configuration.GlobalConfiguration;
 import org.apache.streampark.common.configuration.option.CoreOptions;
 
 import org.junit.jupiter.api.AfterEach;
@@ -68,14 +69,19 @@ class SpringPropertiesTest {
     }
 
     @Test
-    void postgresqlDialectIsRejectedAsUnsupported() throws IOException {
-        writeConfig("dialect: postgresql");
+    void postgresqlDialectIsAcceptedAsPgsqlAlias() throws IOException {
+        // Released versions 2.1.4 - 2.1.7 accept "postgresql" in config.yaml; upgrading must
+        // not stop an existing console from starting.
+        writeConfig("dialect: \"  PostgreSQL  \"");
 
-        UnsupportedOperationException error =
-            assertThrows(UnsupportedOperationException.class, SpringProperties::get);
+        Properties properties = SpringProperties.get();
 
-        assertTrue(error.getMessage().contains("postgresql"));
-        assertTrue(error.getMessage().contains("supported values are: mysql, pgsql, h2"));
+        assertEquals("pgsql", properties.getProperty("datasource.dialect"));
+        assertEquals(
+            "org.postgresql.Driver", properties.getProperty("spring.datasource.driver-class-name"));
+        // Spring and StreamPark must observe the same effective value, otherwise the MyBatis
+        // interceptors and the driver selection could disagree.
+        assertEquals("pgsql", GlobalConfiguration.current().getString("datasource.dialect"));
     }
 
     @Test
