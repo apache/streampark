@@ -40,9 +40,13 @@ import java.util.Properties;
 /**
  * Loads the console configuration file and derives Spring Boot properties.
  *
- * <p>The method also installs the initial StreamPark configuration snapshot. It does not copy
- * application values into JVM system properties: Spring and StreamPark receive the same source
- * values, while each framework retains its own explicit precedence rules.
+ * <p>The method also installs the initial StreamPark configuration snapshot. Apart from the
+ * effective {@code datasource.dialect} it does not copy application values into JVM system
+ * properties: Spring and StreamPark receive the same source values, while each framework
+ * retains its own explicit precedence rules. The dialect is resolved once below and a winning
+ * JVM system property is normalized in place, because Spring's {@code @ConditionalOnProperty}
+ * interceptor conditions and the configuration loader resolve system properties ahead of the
+ * console defaults and must observe the canonical spelling.
  */
 public final class SpringProperties {
 
@@ -100,15 +104,11 @@ public final class SpringProperties {
     }
 
     private static void dataSourceConfig(Properties userConfig, Properties springConfig) {
-        String configuredDialect = userConfig.getProperty(DIALECT_KEY, "").trim();
-        String dialect = normalizeDialect(configuredDialect);
-        if (StringUtils.isBlank(dialect)) {
-            throw failFast(
-                new ExceptionInInitializerError(
-                    DIALECT_KEY
-                        + " is required, please check config.yaml, "
-                        + "supported values are: mysql, pgsql, h2"));
-        }
+        String dialect = resolveEffectiveDialect(userConfig);
+        // The driver selection, the Spring @ConditionalOnProperty interceptor conditions in
+        // MybatisConfig and GlobalConfiguration must observe the same effective value, whatever
+        // the original spelling was, so the normalized value replaces the raw one everywhere.
+        springConfig.put(DIALECT_KEY, dialect);
         switch (dialect) {
             case "mysql":
                 try {
@@ -127,11 +127,6 @@ public final class SpringProperties {
                 }
                 break;
             case DIALECT_PGSQL:
-                // Expose the normalized value to the Spring environment so the PostgreSQL
-                // interceptors in MybatisConfig, which are conditional on
-                // datasource.dialect=pgsql, are registered even when the configured value
-                // carries surrounding whitespace, mixed case, or the legacy postgresql alias.
-                springConfig.put(DIALECT_KEY, DIALECT_PGSQL);
                 springConfig.put("spring.datasource.driver-class-name", "org.postgresql.Driver");
                 break;
             case "h2":
@@ -166,13 +161,58 @@ public final class SpringProperties {
                 springConfig.put("spring.h2.console.settings.web-allow-others", true);
                 springConfig.put("spring.h2.console.settings.trace", true);
                 break;
+        }
+    }
+
+    /**
+     * Resolves and normalizes the single effective dialect used by every consumer.
+     *
+     * <p>The dialect can be set by an operator as a JVM system property or in config.yaml. The
+     * system property wins when both are present, matching the precedence of the Spring
+     * system-property source and of the ConfigurationLoader chain, so the driver selection,
+     * the Spring interceptor conditions and GlobalConfiguration observe one value even in a
+     * conflicting setup instead of mixing the PostgreSQL driver with the mysql dialect.
+     *
+     * @return the canonical value: mysql, pgsql or h2
+     */
+    private static String resolveEffectiveDialect(Properties userConfig) {
+        String dialect = System.getProperty(DIALECT_KEY);
+        boolean fromSystemProperty = StringUtils.isNotBlank(dialect);
+        if (!fromSystemProperty) {
+            dialect = userConfig.getProperty(DIALECT_KEY, "");
+        }
+        String normalized = normalizeDialect(dialect);
+        if (StringUtils.isBlank(normalized)) {
+            throw failFast(
+                new ExceptionInInitializerError(
+                    DIALECT_KEY
+                        + " is required, please check config.yaml, "
+                        + "supported values are: mysql, pgsql, h2"));
+        }
+        switch (normalized) {
+            case "mysql":
+            case DIALECT_PGSQL:
+            case "h2":
+                break;
             default:
                 throw failFast(
                     new UnsupportedOperationException(
                         "Unsupported datasource dialect: "
-                            + configuredDialect
+                            + dialect
+                            + (fromSystemProperty
+                                ? " (set through the -D" + DIALECT_KEY + " system property)"
+                                : "")
                             + ", supported values are: mysql, pgsql, h2"));
         }
+        if (fromSystemProperty) {
+            // Normalize the system property in place: the Spring interceptor conditions resolve
+            // system properties ahead of the console default properties, and the
+            // ConfigurationLoader reads the system property directly. A raw legacy alias or
+            // mixed-case spelling would otherwise disable the PostgreSQL interceptors on a
+            // healthy pgsql deployment while everything else runs with the normalized value.
+            System.setProperty(DIALECT_KEY, normalized);
+        }
+        return normalized;
     }
 
     /**

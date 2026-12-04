@@ -40,6 +40,8 @@ class SpringPropertiesTest {
 
     private static final String APP_HOME_KEY = CoreOptions.APP_HOME.key();
 
+    private static final String DIALECT_KEY = "datasource.dialect";
+
     @TempDir
     Path appHome;
 
@@ -125,5 +127,67 @@ class SpringPropertiesTest {
 
         assertEquals("h2", properties.getProperty("datasource.dialect"));
         assertEquals("org.h2.Driver", properties.getProperty("spring.datasource.driver-class-name"));
+    }
+
+    @Test
+    void jvmSystemPropertyOverridesTheConfiguredDialect() throws IOException {
+        writeConfig("dialect: postgresql");
+        try {
+            System.setProperty(DIALECT_KEY, "mysql");
+
+            Properties properties = SpringProperties.get();
+
+            // One effective value: driver selection and the StreamPark configuration follow the
+            // system property instead of selecting the PostgreSQL driver for a mysql dialect.
+            assertEquals("mysql", properties.getProperty(DIALECT_KEY));
+            assertTrue(
+                properties.getProperty("spring.datasource.driver-class-name")
+                    .startsWith("com.mysql."),
+                "expected a MySQL driver for the mysql dialect, got "
+                    + properties.getProperty("spring.datasource.driver-class-name"));
+            assertEquals("mysql", GlobalConfiguration.current().getString(DIALECT_KEY));
+        } finally {
+            System.clearProperty(DIALECT_KEY);
+        }
+    }
+
+    @Test
+    void jvmAliasOverrideIsNormalizedOnce() throws IOException {
+        writeConfig("dialect: mysql");
+        try {
+            // An operator spelling the legacy alias with whitespace and mixed case: every
+            // consumer must still observe the canonical pgsql value.
+            System.setProperty(DIALECT_KEY, " PostgreSQL ");
+
+            Properties properties = SpringProperties.get();
+
+            assertEquals("pgsql", properties.getProperty(DIALECT_KEY));
+            assertEquals(
+                "org.postgresql.Driver", properties.getProperty("spring.datasource.driver-class-name"));
+            // The Spring @ConditionalOnProperty interceptor conditions and the configuration
+            // loader resolve the system property ahead of the console defaults, so the system
+            // property itself must carry the canonical spelling.
+            assertEquals("pgsql", System.getProperty(DIALECT_KEY));
+            assertEquals("pgsql", GlobalConfiguration.current().getString(DIALECT_KEY));
+        } finally {
+            System.clearProperty(DIALECT_KEY);
+        }
+    }
+
+    @Test
+    void unsupportedJvmOverrideFailsFastAndNamesTheSource() throws IOException {
+        writeConfig("dialect: postgresql");
+        try {
+            System.setProperty(DIALECT_KEY, "oracle");
+
+            UnsupportedOperationException error =
+                assertThrows(UnsupportedOperationException.class, SpringProperties::get);
+
+            assertTrue(error.getMessage().contains("oracle"));
+            assertTrue(error.getMessage().contains("-D" + DIALECT_KEY));
+            assertTrue(error.getMessage().contains("supported values are: mysql, pgsql, h2"));
+        } finally {
+            System.clearProperty(DIALECT_KEY);
+        }
     }
 }
