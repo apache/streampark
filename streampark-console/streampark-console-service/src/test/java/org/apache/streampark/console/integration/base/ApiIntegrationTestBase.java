@@ -32,8 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * Base class for full-stack API integration tests: boots the console on a random port
- * against in-memory H2, signs the seeded admin in through the real passport endpoint and
- * reuses the issued session token for protected requests.
+ * against in-memory H2 and signs the seeded admin in through the real passport endpoint.
+ *
+ * <p>Tests that need a different identity build their own client: {@link #anonymousClient()}
+ * for the unauthenticated contract and {@link #signIn(String, String)} for another account.
+ * Every client owns its own session token, so a test can compare an anonymous, a developer
+ * and an admin caller without sharing state.
  */
 public abstract class ApiIntegrationTestBase extends SpringUnitTestBase {
 
@@ -47,26 +51,33 @@ public abstract class ApiIntegrationTestBase extends SpringUnitTestBase {
     private static final String SIGN_IN_PATH = "/passport/signin";
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    protected TestRestTemplate restTemplate;
 
+    /** An admin session, re-created for every test method. */
     protected ApiClient api;
 
-    /** Signs the seeded admin in once; the JWT token is reused by every request. */
     @BeforeEach
-    void openSession() {
-        if (api != null) {
-            return;
-        }
-        api = new ApiClient(restTemplate);
+    void openAdminSession() {
+        api = signIn(ADMIN_USER, ADMIN_PASSWORD);
+    }
+
+    /** A client without a session token, for the unauthenticated contract. */
+    protected ApiClient anonymousClient() {
+        return new ApiClient(restTemplate);
+    }
+
+    /** Signs the given account in through the real passport endpoint. */
+    protected ApiClient signIn(String username, String password) {
+        ApiClient client = new ApiClient(restTemplate);
         Map<String, Object> form = new HashMap<>();
-        form.put("username", ADMIN_USER);
-        form.put("password", ADMIN_PASSWORD);
+        form.put("username", username);
+        form.put("password", password);
         form.put("loginType", REQUIRED_LOGIN_TYPE);
         ResponseEntity<org.apache.streampark.console.base.domain.RestResponseBody<JsonNode>> response =
-            api.postForm(SIGN_IN_PATH, form);
+            client.postForm(SIGN_IN_PATH, form);
         JsonNode session = ApiClient.ok(response);
         String token = session.path("token").asText(null);
-        assertNotNull(token, "passport/signin must issue a session token");
-        api.session(token);
+        assertNotNull(token, "passport/signin must issue a session token for " + username);
+        return client.session(token);
     }
 }

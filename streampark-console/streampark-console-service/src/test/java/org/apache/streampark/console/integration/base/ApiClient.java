@@ -79,6 +79,20 @@ public final class ApiClient {
         return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(payload, headers), ENVELOPE);
     }
 
+    /**
+     * Posts the legacy form request and returns the raw body. Used by the authentication
+     * contract, where a rejected call may be answered by the filter (no envelope) or by the
+     * global handler (envelope), and the test wants the status and the raw text either way.
+     */
+    public ResponseEntity<String> postFormRaw(String path, Map<String, ?> form) {
+        MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
+        form.forEach((key, value) -> body.add(key, value == null ? "" : String.valueOf(value)));
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+        applySession(headers);
+        return rest.exchange(path, HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+    }
+
     public static JsonNode ok(ResponseEntity<RestResponseBody<JsonNode>> entity) {
         assertEquals(200, entity.getStatusCodeValue(), () -> describe(entity));
         RestResponseBody<JsonNode> body = entity.getBody();

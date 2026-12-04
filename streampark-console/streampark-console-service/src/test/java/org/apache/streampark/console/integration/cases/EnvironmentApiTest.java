@@ -18,6 +18,7 @@
 package org.apache.streampark.console.integration.cases;
 
 import org.apache.streampark.common.util.DeflaterUtils;
+import org.apache.streampark.console.core.entity.FlinkEnv;
 import org.apache.streampark.console.core.entity.SparkEnv;
 import org.apache.streampark.console.core.service.FlinkEnvService;
 import org.apache.streampark.console.core.service.SparkEnvService;
@@ -25,13 +26,7 @@ import org.apache.streampark.console.integration.base.ApiClient;
 import org.apache.streampark.console.integration.base.ApiIntegrationTestBase;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.MethodOrderer;
-import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -47,6 +42,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -54,15 +50,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code /flink/env/*} and {@code /spark/env/*} - the CRUD and default-selection flows
  * the retired Selenium {@code EnvironmentTest} used to drive through the UI.
  *
- * <p>Flink environment creation goes through the real REST path against a mocked
- * installation (distribution jar name parsed by {@code FlinkVersion}, configuration read
- * from {@code conf/config.yaml}). Spark environment creation is CLI-bound
- * ({@code spark-submit --version}) and is seeded through the service layer instead; every
- * later operation stays on REST.
+ * <p>Every test creates the rows it asserts on and removes them again, and restores the
+ * previous default of the table, so the class neither depends on the shared H2 state nor on
+ * the execution order of other tests. Flink environment creation goes through the real REST
+ * path against a mocked installation (distribution jar name parsed by {@code FlinkVersion},
+ * configuration read from {@code conf/config.yaml}). Spark environment creation is CLI-bound
+ * ({@code spark-submit --version}), which remains a coverage gap for this phase: the Spark
+ * rows are seeded through the service layer, and every later operation stays on REST.
  */
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
-class EnvironmentApiIT extends ApiIntegrationTestBase {
+class EnvironmentApiTest extends ApiIntegrationTestBase {
 
     private static final String NAME_PREFIX = "it-env";
 
@@ -94,32 +90,112 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
     @Autowired
     private SparkEnvService sparkEnvService;
 
-    private Long firstFlinkEnvId;
-
-    private Long secondFlinkEnvId;
-
-    private Long firstSparkEnvId;
-
-    private Long secondSparkEnvId;
-
-    @BeforeAll
-    void resetTables() {
-        // The ordered flow below asserts isDefault=true for the very first row, so both
-        // tables must start empty even when the shared Spring context was used before.
-        flinkEnvService.getBaseMapper().delete(null);
-        sparkEnvService.getBaseMapper().delete(null);
-    }
-
-    @AfterAll
-    void clearTables() {
-        flinkEnvService.getBaseMapper().delete(null);
-        sparkEnvService.getBaseMapper().delete(null);
-    }
-
     // ------------------------------------------------------------------ flink: /flink/env/*
 
     @Test
-    @Order(10)
+    void flinkScenarioCoversCreateSwitchDefaultAndDelete() throws IOException {
+        Long previousDefault = defaultFlinkEnvId();
+        Long first = null;
+        Long second = null;
+        try {
+            String firstName = uniqueName();
+            assertTrue(ApiClient.ok(api.postForm("/flink/env/create", form()
+                .flinkName(firstName)
+                .flinkHome(mockFlinkHome(uniqueName()).toString())
+                .description("first environment")
+                .build()))
+                .asBoolean());
+            first = findFlinkEnvIdByName(firstName);
+            assertNotNull(first, "created row must be visible through /flink/env/list");
+
+            JsonNode detail = getFlink(first);
+            assertEquals(firstName, detail.path("flinkName").asText());
+            // Versions come from the distribution jar name; the exact compressed-configuration
+            // format prefix is covered by FlinkEnvUtilsTest, here the round trip must be non-empty.
+            assertEquals("1.19.1", detail.path("version").asText());
+            assertEquals("2.12", detail.path("scalaVersion").asText());
+            assertFalse(
+                detail.path("flinkConf").asText("").isEmpty(),
+                "the stored configuration must be round-tripped to the detail endpoint");
+
+            // The @FormOrJson JSON body path.
+            String secondName = uniqueName();
+            Map<String, Object> body = new HashMap<>();
+            body.put("flinkName", secondName);
+            body.put("flinkHome", mockFlinkHome(uniqueName()).toString());
+            body.put("description", "second environment");
+            assertTrue(ApiClient.ok(api.postJson("/flink/env/create", body)).asBoolean());
+            second = findFlinkEnvIdByName(secondName);
+            assertNotNull(second, "the JSON-created row must be visible through /flink/env/list");
+            // The first row already exists at this point, so a new row must not steal the flag.
+            assertFalse(
+                getFlink(second).path("isDefault").asBoolean(),
+                "only one environment may be default");
+
+            ApiClient.ok(api.postForm("/flink/env/default", form().id(second).build()));
+            assertTrue(flinkIsDefault(second), "the newly set default must carry the flag");
+            assertFalse(flinkIsDefault(first), "the previous default must lose it");
+
+            // The current default cannot be deleted, the other row can.
+            ApiClient.apiFailure(
+                api.postForm("/flink/env/delete", form().id(second).build()),
+                500,
+                "set as default");
+            ApiClient.ok(api.postForm("/flink/env/delete", form().id(first).build()));
+            assertNull(
+                findFlinkEnvIdByName(firstName),
+                "deleted row must disappear from /flink/env/list");
+            first = null;
+
+            JsonNode page = ApiClient.ok(api.postForm("/flink/env/page", form()
+                .flinkName(NAME_PREFIX)
+                .pageNum(1)
+                .pageSize(50)
+                .build()));
+            assertTrue(
+                recordsContain(page, "flinkName", secondName),
+                "the surviving row should be returned by the fuzzy page query");
+        } finally {
+            removeFlinkEnv(first);
+            removeFlinkEnv(second);
+            restoreFlinkDefault(previousDefault);
+        }
+    }
+
+    @Test
+    void flinkUpdateChangesNameAndDescriptionOnly() throws IOException {
+        String name = uniqueName();
+        Long id = null;
+        try {
+            assertTrue(ApiClient.ok(api.postForm("/flink/env/create", form()
+                .flinkName(name)
+                .flinkHome(mockFlinkHome(uniqueName()).toString())
+                .description("before update")
+                .build()))
+                .asBoolean());
+            id = findFlinkEnvIdByName(name);
+            assertNotNull(id);
+
+            // update() only re-reads the installation when flinkHome changes; here it stays, so
+            // no filesystem probing happens and the stored metadata keeps the original version.
+            String renamedTo = uniqueName();
+            Map<String, Object> body = new HashMap<>();
+            body.put("id", id);
+            body.put("flinkName", renamedTo);
+            body.put("flinkHome", flinkHomeOf(id));
+            body.put("description", "renamed");
+            assertTrue(ApiClient.ok(api.postJson("/flink/env/update", body)).asBoolean());
+
+            JsonNode detail = getFlink(id);
+            assertEquals(renamedTo, detail.path("flinkName").asText());
+            assertEquals("renamed", detail.path("description").asText());
+            assertEquals("1.19.1", detail.path("version").asText());
+        } finally {
+            removeFlinkEnv(id);
+        }
+    }
+
+    @Test
     void flinkCheckReportContractCoversBadInstallations() throws IOException {
         // A complete mocked install with a fresh name checks to OK.
         assertEquals(
@@ -159,106 +235,29 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
     }
 
     @Test
-    @Order(20)
-    void flinkCreateViaFormPersistsInstallationMetadata() throws IOException {
+    void flinkCheckReportsRepeatedNames() throws IOException {
         String name = uniqueName();
-        // The legacy webapp form-urlencoded path.
-        assertTrue(
-            ApiClient.ok(api.postForm("/flink/env/create", form()
+        Long id = null;
+        try {
+            assertTrue(ApiClient.ok(api.postForm("/flink/env/create", form()
                 .flinkName(name)
                 .flinkHome(mockFlinkHome(uniqueName()).toString())
-                .description("first environment")
                 .build()))
                 .asBoolean());
-
-        firstFlinkEnvId = findFlinkEnvIdByName(name);
-        assertNotNull(firstFlinkEnvId, "created row must be visible through /flink/env/list");
-
-        JsonNode detail = ApiClient.ok(api.postForm("/flink/env/get", form().id(firstFlinkEnvId).build()));
-        assertEquals(name, detail.path("flinkName").asText());
-        // Versions come from the distribution jar name; the exact compressed-configuration
-        // format prefix is covered by FlinkEnvUtilsTest, here the round trip must be non-empty.
-        assertEquals("1.19.1", detail.path("version").asText());
-        assertEquals("2.12", detail.path("scalaVersion").asText());
-        assertFalse(
-            detail.path("flinkConf").asText("").isEmpty(),
-            "the stored configuration must be round-tripped to the detail endpoint");
-        // The first row in an empty table becomes the default environment.
-        assertTrue(detail.path("isDefault").asBoolean());
+            id = findFlinkEnvIdByName(name);
+            assertEquals(
+                CHECK_NAME_REPEATED,
+                ApiClient.ok(api.postForm("/flink/env/check", form()
+                    .flinkName(name)
+                    .flinkHome(mockExistingHome())
+                    .build()))
+                    .asInt());
+        } finally {
+            removeFlinkEnv(id);
+        }
     }
 
     @Test
-    @Order(21)
-    void flinkCreateViaJsonSecondRowIsNotDefault() throws IOException {
-        String secondName = uniqueName();
-        // The @FormOrJson JSON body path.
-        Map<String, Object> body = new HashMap<>();
-        body.put("flinkName", secondName);
-        body.put("flinkHome", mockFlinkHome(uniqueName()).toString());
-        body.put("description", "second environment");
-        assertTrue(ApiClient.ok(api.postJson("/flink/env/create", body)).asBoolean());
-
-        secondFlinkEnvId = findFlinkEnvIdByName(secondName);
-        JsonNode detail = ApiClient.ok(api.postForm("/flink/env/get", form().id(secondFlinkEnvId).build()));
-        assertFalse(detail.path("isDefault").asBoolean(), "only one environment may be default");
-    }
-
-    @Test
-    @Order(22)
-    void flinkSetDefaultMovesTheDefaultFlag() {
-        ApiClient.ok(api.postForm("/flink/env/default", form().id(secondFlinkEnvId).build()));
-        assertTrue(
-            flinkIsDefault(secondFlinkEnvId), "the newly set default must carry the flag");
-        assertFalse(flinkIsDefault(firstFlinkEnvId), "the previous default must lose it");
-    }
-
-    @Test
-    @Order(30)
-    void flinkUpdateChangesNameAndDescriptionOnly() throws IOException {
-        // update() only re-reads the installation when flinkHome changes; here it stays, so
-        // no filesystem probing happens and the stored metadata keeps the original version.
-        String renamedTo = uniqueName();
-        Map<String, Object> body = new HashMap<>();
-        body.put("id", firstFlinkEnvId);
-        body.put("flinkName", renamedTo);
-        body.put("flinkHome", flinkHomeOf(firstFlinkEnvId));
-        body.put("description", "renamed");
-        assertTrue(ApiClient.ok(api.postJson("/flink/env/update", body)).asBoolean());
-
-        JsonNode detail = ApiClient.ok(api.postForm("/flink/env/get", form().id(firstFlinkEnvId).build()));
-        assertEquals(renamedTo, detail.path("flinkName").asText());
-        assertEquals("renamed", detail.path("description").asText());
-        assertEquals("1.19.1", detail.path("version").asText());
-    }
-
-    @Test
-    @Order(40)
-    void flinkPageQueryFindsRowsByFuzzyName() {
-        JsonNode page = ApiClient.ok(api.postForm("/flink/env/page", form()
-            .flinkName(NAME_PREFIX)
-            .pageNum(1)
-            .pageSize(10)
-            .build()));
-        assertTrue(page.path("records").size() >= 2, "both rows should match the fuzzy prefix");
-        assertTrue(
-            recordsContain(page, "flinkName", flinkNameOf(firstFlinkEnvId)),
-            "the first row should be returned by the page query");
-    }
-
-    @Test
-    @Order(45)
-    void flinkCheckReportsRepeatedNames() throws IOException {
-        assertEquals(
-            CHECK_NAME_REPEATED,
-            ApiClient.ok(api.postForm("/flink/env/check", form()
-                .flinkName(flinkNameOf(firstFlinkEnvId))
-                .flinkHome(mockExistingHome())
-                .build()))
-                .asInt());
-    }
-
-    @Test
-    @Order(50)
     void flinkValidityOfUnknownEnvFailsWithAlert() {
         ApiClient.apiFailure(
             api.postForm("/flink/env/validity", form().id(999999L).build()),
@@ -266,58 +265,64 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
             "does not exist");
     }
 
-    @Test
-    @Order(60)
-    void flinkDeleteDefaultIsRejected() {
-        // secondFlinkEnvId is the current default - deleting it must fail.
-        ApiClient.apiFailure(
-            api.postForm("/flink/env/delete", form().id(secondFlinkEnvId).build()),
-            500,
-            "set as default");
-    }
-
-    @Test
-    @Order(61)
-    void flinkDeleteNonDefaultSucceeds() {
-        String deletedName = flinkNameOf(firstFlinkEnvId);
-        ApiClient.ok(api.postForm("/flink/env/delete", form().id(firstFlinkEnvId).build()));
-        Long stillThere = findFlinkEnvIdByName(deletedName);
-        assertFalse(stillThere != null, "deleted row must disappear from /flink/env/list");
-    }
-
     // ------------------------------------------------------------------ spark: /spark/env/*
 
     @Test
-    @Order(70)
-    void sparkSeededRowIsListedByRest() {
-        SparkEnv seed = seedSparkRow(uniqueName(), true);
-        firstSparkEnvId = seed.getId();
+    void sparkScenarioSeedsSwitchesDefaultAndDeletes() {
+        Long previousDefault = defaultSparkEnvId();
+        SparkEnv first = null;
+        SparkEnv second = null;
+        try {
+            // Spark rows are seeded through the service layer (creation runs
+            // spark-submit --version); every operation under test stays on REST.
+            first = seedSparkRow(uniqueName(), false);
+            second = seedSparkRow(uniqueName(), false);
 
-        Long found = findSparkEnvIdByName(seed.getSparkName());
-        assertEquals(firstSparkEnvId, found, "seeded row must be visible through /spark/env/list");
-        JsonNode detail = ApiClient.ok(api.postForm("/spark/env/get", form().id(firstSparkEnvId).build()));
-        assertTrue(detail.path("isDefault").asBoolean(), "the first spark row is the default");
+            assertEquals(
+                first.getId(),
+                findSparkEnvIdByName(first.getSparkName()),
+                "seeded row must be visible through /spark/env/list");
+            JsonNode detail =
+                ApiClient.ok(api.postForm("/spark/env/get", form().id(first.getId()).build()));
+            assertEquals(SPARK_CONF_PLAIN, detail.path("sparkConf").asText());
+            assertEquals("3.5.1", detail.path("version").asText());
+            assertEquals("2.12", detail.path("scalaVersion").asText());
+
+            ApiClient.ok(api.postForm("/spark/env/default", form().id(second.getId()).build()));
+            assertTrue(sparkIsDefault(second.getId()), "the newly set default must carry the flag");
+            assertFalse(sparkIsDefault(first.getId()), "the previous default must lose it");
+
+            ApiClient.ok(api.postForm("/spark/env/delete", form().id(first.getId()).build()));
+            assertEquals(
+                second.getId(),
+                findSparkEnvIdByName(second.getSparkName()),
+                "the surviving row must be the one the REST delete did not touch");
+            assertTrue(
+                sparkIsDefault(second.getId()),
+                "the remaining row must keep the default flag");
+            first = null;
+        } finally {
+            removeSparkEnv(first);
+            removeSparkEnv(second);
+            restoreSparkDefault(previousDefault);
+        }
     }
 
     @Test
-    @Order(71)
-    void sparkGetReturnsTheUncompressedConf() {
-        JsonNode detail = ApiClient.ok(api.postForm("/spark/env/get", form().id(firstSparkEnvId).build()));
-        assertEquals(SPARK_CONF_PLAIN, detail.path("sparkConf").asText());
-        assertEquals("3.5.1", detail.path("version").asText());
-        assertEquals("2.12", detail.path("scalaVersion").asText());
-    }
-
-    @Test
-    @Order(72)
     void sparkCheckReportContract() throws IOException {
-        assertEquals(
-            CHECK_NAME_REPEATED,
-            ApiClient.ok(api.postForm("/spark/env/check", form()
-                .sparkName(sparkNameOf(firstSparkEnvId))
-                .sparkHome(mockExistingHome())
-                .build()))
-                .asInt());
+        SparkEnv seed = null;
+        try {
+            seed = seedSparkRow(uniqueName(), false);
+            assertEquals(
+                CHECK_NAME_REPEATED,
+                ApiClient.ok(api.postForm("/spark/env/check", form()
+                    .sparkName(seed.getSparkName())
+                    .sparkHome(mockExistingHome())
+                    .build()))
+                    .asInt());
+        } finally {
+            removeSparkEnv(seed);
+        }
         // jars/ present with a fresh name -> OK; a home without jars/ is invalid.
         assertEquals(
             CHECK_OK,
@@ -336,38 +341,29 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
     }
 
     @Test
-    @Order(73)
     void sparkUpdateRenamesWithoutReReadingTheInstallation() {
-        // update() only re-reads the installation when sparkHome changes; here it stays, so
-        // no CLI probing happens and the stored conf/version remain untouched.
-        String renamedTo = uniqueName();
-        assertTrue(
-            ApiClient.ok(api.postForm("/spark/env/update", form()
-                .id(firstSparkEnvId)
-                .sparkName(renamedTo)
-                .sparkHome(sparkHomeOf(firstSparkEnvId))
-                .description("renamed spark")
-                .build()))
-                .asBoolean());
-        JsonNode detail = ApiClient.ok(api.postForm("/spark/env/get", form().id(firstSparkEnvId).build()));
-        assertEquals(renamedTo, detail.path("sparkName").asText());
-        assertEquals("renamed spark", detail.path("description").asText());
-        assertEquals(SPARK_CONF_PLAIN, detail.path("sparkConf").asText());
-    }
-
-    @Test
-    @Order(74)
-    void sparkSetDefaultThenDeleteNonDefault() {
-        SparkEnv second = seedSparkRow(uniqueName(), false);
-        secondSparkEnvId = second.getId();
-
-        ApiClient.ok(api.postForm("/spark/env/default", form().id(secondSparkEnvId).build()));
-        // The previous default is no longer the default and may be deleted.
-        ApiClient.ok(api.postForm("/spark/env/delete", form().id(firstSparkEnvId).build()));
-        assertEquals(
-            secondSparkEnvId,
-            findSparkEnvIdByName(second.getSparkName()),
-            "remaining row must be the new default");
+        SparkEnv seed = null;
+        try {
+            seed = seedSparkRow(uniqueName(), false);
+            // update() only re-reads the installation when sparkHome changes; here it stays, so
+            // no CLI probing happens and the stored conf/version remain untouched.
+            String renamedTo = uniqueName();
+            assertTrue(
+                ApiClient.ok(api.postForm("/spark/env/update", form()
+                    .id(seed.getId())
+                    .sparkName(renamedTo)
+                    .sparkHome(sparkHomeOf(seed.getId()))
+                    .description("renamed spark")
+                    .build()))
+                    .asBoolean());
+            JsonNode detail =
+                ApiClient.ok(api.postForm("/spark/env/get", form().id(seed.getId()).build()));
+            assertEquals(renamedTo, detail.path("sparkName").asText());
+            assertEquals("renamed spark", detail.path("description").asText());
+            assertEquals(SPARK_CONF_PLAIN, detail.path("sparkConf").asText());
+        } finally {
+            removeSparkEnv(seed);
+        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -489,8 +485,10 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
         return getFlink(id).path("isDefault").asBoolean();
     }
 
-    private String flinkNameOf(Long id) {
-        return getFlink(id).path("flinkName").asText();
+    private boolean sparkIsDefault(Long id) {
+        return ApiClient.ok(api.postForm("/spark/env/get", form().id(id).build()))
+            .path("isDefault")
+            .asBoolean();
     }
 
     private String flinkHomeOf(Long id) {
@@ -499,12 +497,6 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
 
     private JsonNode getFlink(Long id) {
         return ApiClient.ok(api.postForm("/flink/env/get", form().id(id).build()));
-    }
-
-    private String sparkNameOf(Long id) {
-        return ApiClient.ok(api.postForm("/spark/env/get", form().id(id).build()))
-            .path("sparkName")
-            .asText();
     }
 
     private String sparkHomeOf(Long id) {
@@ -532,10 +524,41 @@ class EnvironmentApiIT extends ApiIntegrationTestBase {
         entity.setDescription("seeded spark row");
         entity.setIsDefault(isDefault);
         entity.setCreateTime(new Date());
-        // Env creation runs spark-submit --version (CLI) which is out of scope for API tests;
-        // the row is therefore seeded through the service layer. Everything after that goes
-        // through REST only.
         sparkEnvService.save(entity);
         return entity;
+    }
+
+    private Long defaultFlinkEnvId() {
+        FlinkEnv current = flinkEnvService.getDefault();
+        return current == null ? null : current.getId();
+    }
+
+    private Long defaultSparkEnvId() {
+        SparkEnv current = sparkEnvService.getDefault();
+        return current == null ? null : current.getId();
+    }
+
+    private void removeFlinkEnv(Long id) {
+        if (id != null) {
+            flinkEnvService.removeById(id);
+        }
+    }
+
+    private void removeSparkEnv(SparkEnv env) {
+        if (env != null) {
+            sparkEnvService.removeById(env.getId());
+        }
+    }
+
+    private void restoreFlinkDefault(Long id) {
+        if (id != null && flinkEnvService.getById(id) != null) {
+            flinkEnvService.setDefault(id);
+        }
+    }
+
+    private void restoreSparkDefault(Long id) {
+        if (id != null && sparkEnvService.getById(id) != null) {
+            sparkEnvService.setDefault(id);
+        }
     }
 }
