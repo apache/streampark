@@ -112,6 +112,7 @@ public final class YarnSessionClient extends AbstractYarnClient {
             throw e;
         } finally {
             Utils.close(client, clusterDescriptor);
+            cleanupStaleDeploymentFailureHooks();
         }
     }
 

@@ -39,13 +39,19 @@ import org.apache.flink.util.FlinkException;
 import org.apache.flink.yarn.YarnClusterClientFactory;
 import org.apache.flink.yarn.YarnClusterDescriptor;
 import org.apache.flink.yarn.configuration.YarnConfigOptions;
+import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.yarn.api.records.ApplicationId;
 
 import javax.annotation.Nonnull;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.security.PrivilegedAction;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
 
 /** Base implementation for YARN deployment clients. */
 public abstract class AbstractYarnClient extends AbstractFlinkClient {
@@ -300,6 +306,277 @@ public abstract class AbstractYarnClient extends AbstractFlinkClient {
         }
     }
 
+    /** Lifecycle of the YARN application that a deployment failure hook is guarding. */
+    protected enum HookApplicationState {
+        /** Application is still deploying or running; the hook may still be needed. */
+        LIVE,
+        /** Application ended (FAILED/KILLED/FINISHED); only staging files may remain. */
+        TERMINATED,
+        /** Application was never registered or expired from the ResourceManager store. */
+        ABSENT,
+        /** State could not be determined; the hook is kept untouched. */
+        UNKNOWN
+    }
+
+    /** Whether the registry-unavailable warning has been emitted on this JVM already. */
+    private static volatile boolean hookRegistryWarningLogged;
+
+    /**
+     * Completes the lifecycle of deployment failure hooks left by ended deployments.
+     *
+     * <p>Flink's {@code YarnClusterDescriptor} registers a {@code DeploymentFailureHook} as a JVM
+     * shutdown hook before every deployment and only removes it again when the deployment reports
+     * success. The Flink CLI is a one-shot process, but the StreamPark console is a long-lived
+     * JVM that keeps submitting jobs, so failed YARN deployments accumulate hooks in {@code
+     * java.lang.ApplicationShutdownHooks} until the console runs out of memory.
+     *
+     * <p>Instead of unregistering hooks by class name alone, this cleanup first resolves the YARN
+     * application each hook is holding. A hook is removed only when its application is already
+     * terminal ({@code FAILED}/{@code KILLED}/{@code FINISHED}) or no longer known to the
+     * ResourceManager, and the staging directory the hook would have deleted is deleted before
+     * unregistering, so no cleanup responsibility is dropped. Hooks whose application is still
+     * live or cannot be inspected are kept, which protects failure hooks that still belong to
+     * ongoing deployments such as a concurrent session-cluster deployment.
+     *
+     * <p>Reflective access to the JDK-internal hook registry is denied from JDK 16 on; the
+     * cleanup then logs one warning and leaves the hooks untouched, which is no worse than the
+     * status quo. The console baselines are Java 8 and 11, which keep the full behavior.
+     */
+    protected final void cleanupStaleDeploymentFailureHooks() {
+        List<Thread> hooks;
+        try {
+            hooks = scanDeploymentFailureHooks();
+        } catch (Exception e) {
+            logHookRegistryUnavailableOnce(e);
+            return;
+        }
+        for (Thread hook : hooks) {
+            cleanupDeploymentFailureHook(hook);
+        }
+    }
+
+    /** Inspects one hook and either completes or preserves its lifecycle. */
+    private void cleanupDeploymentFailureHook(Thread hook) {
+        try {
+            String applicationId = hookApplicationId(hook);
+            if (applicationId == null) {
+                logWarn(
+                    "Keeping deployment failure hook "
+                        + hook.getName()
+                        + ": its application identity could not be resolved");
+                return;
+            }
+            HookApplicationState state = hookApplicationState(hook, applicationId);
+            if (state == HookApplicationState.TERMINATED
+                || state == HookApplicationState.ABSENT) {
+                logInfo(
+                    "Deployment failure hook "
+                        + hook.getName()
+                        + " guards "
+                        + applicationId
+                        + " (state "
+                        + state
+                        + "); finishing its cleanup and unregistering");
+                String filesDir = hookFilesDir(hook);
+                if (filesDir != null) {
+                    deleteStagingDir(filesDir);
+                }
+                unregisterHook(hook, applicationId);
+            } else {
+                logInfo(
+                    "Keeping deployment failure hook "
+                        + hook.getName()
+                        + " for "
+                        + applicationId
+                        + " (state "
+                        + state
+                        + "): application is still live or its state is unknown");
+            }
+        } catch (Exception e) {
+            logWarn(
+                "Keeping deployment failure hook "
+                    + hook.getName()
+                    + " because its inspection failed: "
+                    + ExceptionUtils.stringifyException(e));
+        }
+    }
+
+    /** Unregisters one hook; a hook that started running concurrently is left alone. */
+    private void unregisterHook(Thread hook, String applicationId) {
+        try {
+            if (Runtime.getRuntime().removeShutdownHook(hook)) {
+                logInfo("Removed stale deployment failure hook of " + applicationId);
+            } else {
+                logWarn(
+                    "Deployment failure hook of " + applicationId + " disappeared before cleanup");
+            }
+        } catch (IllegalStateException e) {
+            logWarn(
+                "Deployment failure hook of "
+                    + applicationId
+                    + " is already running, keeping it: "
+                    + ExceptionUtils.stringifyException(e));
+        }
+    }
+
+    /**
+     * Lists the deployment failure hooks currently registered in the JVM.
+     *
+     * @throws ReflectiveOperationException when the JDK denies access to {@code
+     *     ApplicationShutdownHooks}, which is the default on JDK 16+
+     */
+    protected List<Thread> scanDeploymentFailureHooks() throws ReflectiveOperationException {
+        Class<?> shutdownHooksClass = Class.forName("java.lang.ApplicationShutdownHooks");
+        Field hooksField = shutdownHooksClass.getDeclaredField("hooks");
+        hooksField.setAccessible(true);
+        synchronized (shutdownHooksClass) {
+            IdentityHashMap<?, ?> hooks = (IdentityHashMap<?, ?>) hooksField.get(null);
+            if (hooks == null) {
+                return new ArrayList<>();
+            }
+            List<Thread> failureHooks = new ArrayList<>();
+            for (Object hook : hooks.keySet()) {
+                if (hook instanceof Thread
+                    && hook.getClass().getName().contains("DeploymentFailureHook")) {
+                    failureHooks.add((Thread) hook);
+                }
+            }
+            return failureHooks;
+        }
+    }
+
+    /**
+     * Resolves the YARN application id that the given hook is guarding, or null when the hook
+     * internals cannot be read (for example a future Flink version renaming its fields).
+     */
+    protected String hookApplicationId(Thread hook) {
+        try {
+            Object yarnApplication = readHookField(hook, "yarnApplication");
+            if (yarnApplication == null) {
+                return null;
+            }
+            Object applicationId =
+                yarnApplication.getClass().getMethod("getApplicationId").invoke(yarnApplication);
+            return applicationId == null ? null : applicationId.toString();
+        } catch (Exception e) {
+            logWarn(
+                "Could not resolve application id of hook "
+                    + hook.getName()
+                    + ": "
+                    + ExceptionUtils.stringifyException(e));
+            return null;
+        }
+    }
+
+    /** Resolves the staging directory the hook would delete, or null when it cannot be read. */
+    protected String hookFilesDir(Thread hook) {
+        Object dir = readHookField(hook, "yarnFilesDir");
+        return dir == null ? null : dir.toString();
+    }
+
+    /**
+     * Determines the lifecycle state of the hook's application through the YARN client that the
+     * hook itself carries, so the check uses exactly the cluster view the hook would use.
+     */
+    protected HookApplicationState hookApplicationState(Thread hook, String applicationId) {
+        Object hookYarnClient = readHookField(hook, "yarnClient");
+        if (hookYarnClient == null) {
+            return HookApplicationState.UNKNOWN;
+        }
+        try {
+            hookYarnClient.getClass().getMethod("start").invoke(hookYarnClient);
+            try {
+                Object report =
+                    hookYarnClient
+                        .getClass()
+                        .getMethod("getApplicationReport", ApplicationId.class)
+                        .invoke(hookYarnClient, ApplicationId.fromString(applicationId));
+                Object yarnState = report.getClass().getMethod("getYarnApplicationState").invoke(report);
+                String stateName = String.valueOf(yarnState);
+                if ("FAILED".equals(stateName)
+                    || "KILLED".equals(stateName)
+                    || "FINISHED".equals(stateName)) {
+                    return HookApplicationState.TERMINATED;
+                }
+                return HookApplicationState.LIVE;
+            } finally {
+                hookYarnClient.getClass().getMethod("stop").invoke(hookYarnClient);
+            }
+        } catch (Exception e) {
+            if (hasCauseNamed(e, "ApplicationNotFoundException")) {
+                return HookApplicationState.ABSENT;
+            }
+            logWarn(
+                "Could not resolve state of "
+                    + applicationId
+                    + ": "
+                    + ExceptionUtils.stringifyException(e));
+            return HookApplicationState.UNKNOWN;
+        }
+    }
+
+    /** Deletes the deployment staging directory, the residual duty of the removed hook. */
+    protected void deleteStagingDir(String stagingDir) {
+        try {
+            Path dir = new Path(stagingDir);
+            FileSystem fileSystem =
+                FileSystem.get(dir.toUri(), new org.apache.hadoop.conf.Configuration());
+            try {
+                if (!fileSystem.delete(dir, true)) {
+                    logWarn("Staging directory " + stagingDir + " was already absent");
+                }
+            } finally {
+                fileSystem.close();
+            }
+        } catch (Exception e) {
+            logWarn(
+                "Failed to delete staging directory "
+                    + stagingDir
+                    + " (best effort; hook is still unregistered): "
+                    + ExceptionUtils.stringifyException(e));
+        }
+    }
+
+    /** Reads a private field of the Flink hook instance; returns null on any failure. */
+    private static Object readHookField(Thread hook, String fieldName) {
+        try {
+            Field field = hook.getClass().getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return field.get(hook);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Reports whether the exception chain contains a Throwable of the given simple name. */
+    private static boolean hasCauseNamed(Throwable throwable, String simpleName) {
+        Throwable current = throwable;
+        while (current != null) {
+            if (current.getClass().getSimpleName().equals(simpleName)) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    /** Emits the JDK 16+ degradation warning exactly once per JVM. */
+    private void logHookRegistryUnavailableOnce(Exception e) {
+        if (!hookRegistryWarningLogged) {
+            synchronized (AbstractYarnClient.class) {
+                if (!hookRegistryWarningLogged) {
+                    logWarn(
+                        "Stale deployment failure hook cleanup is disabled on this JVM: "
+                            + "java.lang.ApplicationShutdownHooks is not reflectively accessible ("
+                            + ExceptionUtils.stringifyException(e)
+                            + "). On JDK 16+ start the console with "
+                            + "--add-opens java.base/java.lang=ALL-UNNAMED to enable it; "
+                            + "the console baselines Java 8/11 are unaffected.");
+                    hookRegistryWarningLogged = true;
+                }
+            }
+        }
+    }
     @FunctionalInterface
     private interface ClientAction<O> {
 
