@@ -160,6 +160,7 @@ public final class YarnApplicationClient extends AbstractYarnClient {
                         clusterClient.getWebInterfaceURL());
                 } finally {
                     closeSubmissionResources(clusterClient, clusterDescriptor);
+                    cleanupStaleDeploymentFailureHooks();
                 }
             });
     }

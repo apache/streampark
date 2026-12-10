@@ -109,6 +109,7 @@ public final class YarnPerJobClient extends AbstractYarnClient {
                         job == null ? null : job.program(),
                         clusterClient,
                         clusterDescriptor);
+                    cleanupStaleDeploymentFailureHooks();
                 }
             });
     }
