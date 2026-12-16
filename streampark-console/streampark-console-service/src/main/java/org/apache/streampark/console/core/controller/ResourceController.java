@@ -32,6 +32,7 @@ import org.apache.streampark.console.core.response.resource.ResourceResponse;
 import org.apache.streampark.console.core.response.resource.ResourceUploadResponse;
 import org.apache.streampark.console.core.service.ResourceService;
 
+import org.apache.shiro.authz.annotation.Logical;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -67,6 +68,7 @@ public class ResourceController {
     }
 
     @PostMapping("check")
+    @RequiresPermissions(value = {"resource:add", "resource:update"}, logical = Logical.OR)
     public RestResponseBody<ResourceCheckResponse> checkResource(@Valid ResourceCreateRequest request) throws Exception {
         return RestResponseBody.success(
             ResourceAssembler.toCheckResponse(resourceService.checkResource(ResourceAssembler.toEntity(request))));
@@ -106,6 +108,7 @@ public class ResourceController {
     }
 
     @PostMapping("upload_jars")
+    @RequiresPermissions("resource:add")
     public RestResponseBody<List<String>> listUploadJars() {
         List<String> jars = resourceService.listHistoryUploadJars();
         return RestResponseBody.success(jars);
