@@ -17,12 +17,15 @@
 
 package org.apache.streampark.console.core.service.impl;
 
+import org.apache.streampark.common.configuration.Workspace;
+import org.apache.streampark.common.fs.FsOperator;
 import org.apache.streampark.console.base.domain.RestRequest;
 import org.apache.streampark.console.base.exception.ApiAlertException;
 import org.apache.streampark.console.base.mybatis.pager.MybatisPager;
 import org.apache.streampark.console.core.entity.FlinkEnv;
 import org.apache.streampark.console.core.enums.FlinkEnvCheckEnum;
 import org.apache.streampark.console.core.mapper.FlinkEnvMapper;
+import org.apache.streampark.console.core.response.flink.SyncHdfsReport;
 import org.apache.streampark.console.core.service.FlinkClusterService;
 import org.apache.streampark.console.core.service.FlinkEnvService;
 import org.apache.streampark.console.core.service.application.FlinkApplicationInfoService;
@@ -40,7 +43,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Date;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
@@ -151,6 +158,76 @@ public class FlinkEnvServiceImpl extends ServiceImpl<FlinkEnvMapper, FlinkEnv>
         FlinkEnv flinkEnv = getById(id);
         FlinkEnvUtils.sync(flinkEnv);
         updateById(flinkEnv);
+    }
+
+    @Override
+    public SyncHdfsReport syncHdfs(Long id, boolean force) throws IOException {
+        FlinkEnv flinkEnv = getById(id);
+        ApiAlertException.throwIfNull(flinkEnv, "The flink home does not exist, please check.");
+
+        String flinkLocalHome = flinkEnv.getFlinkHome();
+        ApiAlertException.throwIfTrue(
+            StringUtils.isBlank(flinkLocalHome),
+            "[StreamPark] FLINK_HOME is undefined, make sure that Flink is installed.");
+
+        // Resolve the local home and derive the remote directory exactly like
+        // EnvInitializer#checkFlinkEnv, so the target path matches what YARN submissions consume.
+        File flinkLocalDir = new File(flinkLocalHome);
+        if (Files.isSymbolicLink(flinkLocalDir.toPath())) {
+            flinkLocalDir = flinkLocalDir.getCanonicalFile();
+        }
+        String flinkName = flinkLocalDir.getName();
+        String remoteFlinkHome = Workspace.REMOTE.flink.concat("/").concat(flinkName);
+        FsOperator remoteFs = FsOperator.hdfs();
+        SyncHdfsReport report = new SyncHdfsReport(flinkName, remoteFlinkHome, force);
+
+        for (String sub : new String[]{"lib", "plugins"}) {
+            File localSub = new File(flinkLocalDir, sub);
+            if (!localSub.isDirectory()) {
+                continue;
+            }
+            Path localRoot = localSub.toPath();
+            try (Stream<Path> walk = Files.walk(localRoot)) {
+                walk.filter(Files::isRegularFile)
+                    .sorted()
+                    .forEach(
+                        localFile -> syncOneFile(localRoot, localFile, sub, remoteFlinkHome, remoteFs, force, report));
+            }
+        }
+        return report;
+    }
+
+    private void syncOneFile(
+                             Path localRoot,
+                             Path localFile,
+                             String sub,
+                             String remoteFlinkHome,
+                             FsOperator remoteFs,
+                             boolean force,
+                             SyncHdfsReport report) {
+        String relative = localRoot.relativize(localFile).toString().replace(File.separatorChar, '/');
+        String displayName = sub.concat("/").concat(relative);
+        String remoteFile = remoteFlinkHome.concat("/").concat(displayName);
+        try {
+            boolean remoteExists = remoteFs.exists(remoteFile);
+            if (!force
+                && remoteExists
+                && FsOperator.lfs().fileSha256(localFile.toString()).equals(remoteFs.fileSha256(remoteFile))) {
+                report.skipped(displayName);
+                return;
+            }
+            String remoteDir = remoteFile.substring(0, remoteFile.lastIndexOf('/'));
+            remoteFs.mkdirsIfNotExists(remoteDir);
+            remoteFs.upload(localFile.toString(), remoteDir, false, true);
+            if (remoteExists) {
+                report.updated(displayName);
+            } else {
+                report.added(displayName);
+            }
+        } catch (Exception e) {
+            log.warn("syncHdfs {} failed: {}", displayName, e.getMessage());
+            report.failed(displayName, e.getMessage());
+        }
     }
 
     @Override
