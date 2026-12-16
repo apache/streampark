@@ -466,7 +466,7 @@ public class ResourceServiceImpl extends ServiceImpl<ResourceMapper, Resource>
         }
         if (!dependency.getJar().isEmpty()) {
             String jar = dependency.getJar().get(0).split(":", 2)[1];
-            return new File(jar);
+            return PathUtils.resolveChild(WebUtils.getAppTempDir().toPath(), jar).toFile();
         } else {
             Artifact artifact = dependency.toArtifact().get(0);
             List<File> files = MavenTool.resolveArtifacts(artifact);
