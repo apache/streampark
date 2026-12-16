@@ -28,8 +28,9 @@
     fetchFlinkEnvRemove,
     fetchFlinkInfo,
     fetchFlinkEnvPage,
+    fetchFlinkEnvSyncHdfs,
   } from '/@/api/flink/flinkEnv';
-  import { FlinkEnv } from '/@/api/flink/flinkEnv.type';
+  import { FlinkEnv, SyncHdfsReport } from '/@/api/flink/flinkEnv.type';
   import { useMessage } from '/@/hooks/web/useMessage';
   import { useDrawer } from '/@/components/Drawer';
   import { PageWrapper } from '/@/components/Page';
@@ -75,7 +76,7 @@
     showIndexColumn: false,
     canResize: false,
     actionColumn: {
-      width: 200,
+      width: 260,
       title: t('component.table.operation'),
       dataIndex: 'action',
     },
@@ -107,6 +108,30 @@
       await reload();
       createMessage.success('The current flink home is removed.');
     }
+  }
+
+  /* sync local lib/ and plugins/ to the remote workspace copy used by YARN submissions */
+  async function handleSyncHdfs(item: FlinkEnv) {
+    const report: SyncHdfsReport = await fetchFlinkEnvSyncHdfs(item.id);
+    const failedCount = Object.keys(report.failed).length;
+    const summary =
+      `added: ${report.added.length} , updated: ${report.updated.length} , ` +
+      `skipped: ${report.skipped.length} , failed: ${failedCount}`;
+    const escapeHtml = (text: string) =>
+      text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const detail = [
+      ...report.added.map((f) => `+ ${escapeHtml(f)}`),
+      ...report.updated.map((f) => `~ ${escapeHtml(f)}`),
+      ...Object.entries(report.failed).map(([f, reason]) => `! ${escapeHtml(f)} (${escapeHtml(reason)})`),
+    ].join('<br/>');
+    Swal.fire({
+      icon: failedCount > 0 ? 'warning' : 'success',
+      title: `${escapeHtml(item.flinkName)} ${t('setting.flinkHome.syncHdfsDone')}`,
+      html: detail
+        ? `<p style="text-align:left">${summary}</p><p style="text-align:left">${detail}</p>`
+        : `<p>${summary}</p>`,
+      showConfirmButton: true,
+    });
   }
 
   /* set as default environment */
@@ -168,6 +193,15 @@
                 icon: 'ant-design:eye-outlined',
                 tooltip: t('setting.flinkHome.conf'),
                 onClick: handleFlinkConf.bind(null, record),
+              },
+              {
+                icon: 'ant-design:cloud-upload-outlined',
+                tooltip: t('setting.flinkHome.syncHdfs'),
+                popConfirm: {
+                  title: t('setting.flinkHome.syncHdfsConfirm'),
+                  placement: 'left',
+                  confirm: handleSyncHdfs.bind(null, record),
+                },
               },
               {
                 class: 'e2e-flinkenv-delete-btn',

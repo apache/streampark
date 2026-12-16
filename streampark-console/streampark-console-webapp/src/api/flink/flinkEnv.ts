@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 import { AxiosResponse } from 'axios';
-import { FlinkCreate, FlinkEnv } from './flinkEnv.type';
+import { FlinkCreate, FlinkEnv, SyncHdfsReport } from './flinkEnv.type';
 import { Result } from '/#/axios';
 import { defHttp } from '/@/utils/http/axios';
 import type { BasicTableParams } from '../model/baseModel';
@@ -28,6 +28,7 @@ enum FLINK_API {
   CHECK = '/flink/env/check',
   GET = '/flink/env/get',
   SYNC = '/flink/env/sync',
+  SYNC_HDFS = '/flink/env/syncHdfs',
   UPDATE = '/flink/env/update',
   DEFAULT = '/flink/env/default',
   VALIDITY = '/flink/env/validity',
@@ -155,5 +156,19 @@ export function fetchFlinkSync(id: string): Promise<boolean> {
   return defHttp.post<boolean>({
     url: FLINK_API.SYNC,
     data: { id },
+  });
+}
+
+/**
+ * Sync the local lib/ and plugins/ of the flink home to the remote workspace copy
+ * that YARN submissions resolve
+ * @param {String} id
+ * @param {Boolean} force re-upload every file even when the remote copy already matches
+ * @returns {Promise<SyncHdfsReport>}
+ */
+export function fetchFlinkEnvSyncHdfs(id: string, force = false): Promise<SyncHdfsReport> {
+  return defHttp.post<SyncHdfsReport>({
+    url: FLINK_API.SYNC_HDFS,
+    data: { id, force },
   });
 }

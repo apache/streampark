@@ -18,9 +18,11 @@
 package org.apache.streampark.console.core.controller;
 
 import org.apache.streampark.console.base.handler.GlobalExceptionHandler;
+import org.apache.streampark.console.core.response.flink.SyncHdfsReport;
 import org.apache.streampark.console.core.service.FlinkEnvService;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -49,5 +51,51 @@ class FlinkEnvControllerMvcTest {
         mockMvc.perform(post("/flink/env/delete").contentType(MediaType.APPLICATION_FORM_URLENCODED))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.status").value("error"));
+    }
+
+    @Test
+    void syncHdfsShouldRejectMissingId() throws Exception {
+        mockMvc.perform(post("/flink/env/syncHdfs").contentType(MediaType.APPLICATION_FORM_URLENCODED))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.status").value("error"));
+    }
+
+    @Test
+    void syncHdfsShouldReturnReport() throws Exception {
+        SyncHdfsReport report = new SyncHdfsReport("flink-1.20", "/streampark/flink/flink-1.20", false);
+        report.added("lib/flink-dist.jar");
+        report.updated("plugins/metric-reporters/flink-metrics.jar");
+        report.skipped("lib/flink-table.jar");
+        report.failed("lib/broken.jar", "simulated failure");
+        Mockito.when(flinkEnvService.syncHdfs(1L, false)).thenReturn(report);
+
+        mockMvc.perform(post("/flink/env/syncHdfs")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"id\":1}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("success"))
+            .andExpect(jsonPath("$.data.flinkName").value("flink-1.20"))
+            .andExpect(jsonPath("$.data.remotePath").value("/streampark/flink/flink-1.20"))
+            .andExpect(jsonPath("$.data.force").value(false))
+            .andExpect(jsonPath("$.data.added[0]").value("lib/flink-dist.jar"))
+            .andExpect(jsonPath("$.data.updated[0]").value("plugins/metric-reporters/flink-metrics.jar"))
+            .andExpect(jsonPath("$.data.skipped[0]").value("lib/flink-table.jar"))
+            .andExpect(jsonPath("$.data.failed['lib/broken.jar']").value("simulated failure"));
+
+        Mockito.verify(flinkEnvService).syncHdfs(1L, false);
+    }
+
+    @Test
+    void syncHdfsShouldPassForceFlag() throws Exception {
+        Mockito.when(flinkEnvService.syncHdfs(2L, true))
+            .thenReturn(new SyncHdfsReport("flink-1.18", "/streampark/flink/flink-1.18", true));
+
+        mockMvc.perform(post("/flink/env/syncHdfs")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"id\":2,\"force\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.force").value(true));
+
+        Mockito.verify(flinkEnvService).syncHdfs(2L, true);
     }
 }

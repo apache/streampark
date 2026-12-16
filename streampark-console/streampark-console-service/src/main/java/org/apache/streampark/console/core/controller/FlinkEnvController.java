@@ -28,8 +28,10 @@ import org.apache.streampark.console.core.request.common.IdRequest;
 import org.apache.streampark.console.core.request.flink.FlinkEnvCheckRequest;
 import org.apache.streampark.console.core.request.flink.FlinkEnvCreateRequest;
 import org.apache.streampark.console.core.request.flink.FlinkEnvPageQueryRequest;
+import org.apache.streampark.console.core.request.flink.FlinkEnvSyncHdfsRequest;
 import org.apache.streampark.console.core.request.flink.FlinkEnvUpdateRequest;
 import org.apache.streampark.console.core.response.flink.FlinkEnvResponse;
+import org.apache.streampark.console.core.response.flink.SyncHdfsReport;
 import org.apache.streampark.console.core.service.FlinkEnvService;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -42,6 +44,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import javax.validation.Valid;
 
+import java.io.IOException;
 import java.util.List;
 
 @Slf4j
@@ -89,6 +92,12 @@ public class FlinkEnvController {
     public RestResponseBody<Void> sync(@Valid @FormOrJson IdRequest request) throws Exception {
         flinkEnvService.syncConf(request.getId());
         return RestResponseBody.success();
+    }
+
+    @PostMapping("syncHdfs")
+    public RestResponseBody<SyncHdfsReport> syncHdfs(@Valid @FormOrJson FlinkEnvSyncHdfsRequest request) throws IOException {
+        boolean force = Boolean.TRUE.equals(request.getForce());
+        return RestResponseBody.success(flinkEnvService.syncHdfs(request.getId(), force));
     }
 
     @PostMapping("update")

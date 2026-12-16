@@ -35,3 +35,14 @@ export interface FlinkCreate {
   flinkHome: string;
   description: string;
 }
+
+// report of one POST /flink/env/syncHdfs run
+export interface SyncHdfsReport {
+  flinkName: string;
+  remotePath: string;
+  force: boolean;
+  added: string[];
+  updated: string[];
+  skipped: string[];
+  failed: Record<string, string>;
+}
