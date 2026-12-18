@@ -220,22 +220,20 @@ public final class FileUtils {
         if (file1.getAbsolutePath().equals(file2.getAbsolutePath())) {
             return true;
         }
-        BufferedInputStream first = new BufferedInputStream(new FileInputStream(file1));
-        BufferedInputStream second = new BufferedInputStream(new FileInputStream(file2));
-        if (first.available() != second.available()) {
-            Utils.close(first, second);
-            return false;
-        }
-        while (true) {
-            int firRead = first.read();
-            int secRead = second.read();
-            if (firRead != secRead) {
-                Utils.close(first, second);
+        try (BufferedInputStream first = new BufferedInputStream(new FileInputStream(file1));
+            BufferedInputStream second = new BufferedInputStream(new FileInputStream(file2))) {
+            if (first.available() != second.available()) {
                 return false;
             }
-            if (firRead == -1) {
-                Utils.close(first, second);
-                return true;
+            while (true) {
+                int firRead = first.read();
+                int secRead = second.read();
+                if (firRead != secRead) {
+                    return false;
+                }
+                if (firRead == -1) {
+                    return true;
+                }
             }
         }
     }
@@ -260,11 +258,11 @@ public final class FileUtils {
     }
 
     public static void writeFile(String content, File file) throws IOException {
-        java.nio.channels.WritableByteChannel channel =
-            Channels.newChannel(Files.newOutputStream(file.toPath()));
         ByteBuffer buffer = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
-        channel.write(buffer);
-        Utils.close(channel);
+        try (java.nio.channels.WritableByteChannel channel =
+            Channels.newChannel(Files.newOutputStream(file.toPath()))) {
+            channel.write(buffer);
+        }
     }
 
     public static byte[] readEndOfFile(File file, long maxSize) throws IOException {
