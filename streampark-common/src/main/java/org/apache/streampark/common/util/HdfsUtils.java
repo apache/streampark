@@ -184,12 +184,11 @@ public final class HdfsUtils {
 
     public static void downToLocal(String hdfsPath, String localPath) throws IOException {
         Path path = getPath(hdfsPath);
-        FSDataInputStream input = HadoopUtils.hdfs().open(path);
-        String content = input.readUTF();
-        FileWriter fw = new FileWriter(localPath);
-        fw.write(content);
-        fw.close();
-        input.close();
+        try (FSDataInputStream input = HadoopUtils.hdfs().open(path);
+             FileWriter fw = new FileWriter(localPath)) {
+            String content = input.readUTF();
+            fw.write(content);
+        }
     }
 
     private static Path getPath(String hdfsPath) {
@@ -205,3 +204,4 @@ public final class HdfsUtils {
         return RPC.getServerAddress(dfs.getClient().getNamenode());
     }
 }
+
