@@ -302,7 +302,9 @@ public final class FileUtils {
         try {
             File file = new File(path);
             if (file.exists() && file.isFile()) {
-                return Files.lines(Paths.get(path)).skip(offset).limit(limit).collect(Collectors.joining("\r\n"));
+                try (java.util.stream.Stream<String> lines = Files.lines(Paths.get(path))) {
+                    return lines.skip(offset).limit(limit).collect(Collectors.joining("\r\n"));
+                }
             }
             return null;
         } catch (IOException e) {
