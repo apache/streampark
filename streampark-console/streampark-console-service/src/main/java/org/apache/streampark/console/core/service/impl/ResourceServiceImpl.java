@@ -560,23 +560,24 @@ public class ResourceServiceImpl extends ServiceImpl<ResourceMapper, Resource>
 
     private List<String> getConnectorFactory(File connector) throws Exception {
         String configFile = "META-INF/services/org.apache.flink.table.factories.Factory";
-        JarFile jarFile = new JarFile(connector);
-        JarEntry entry = jarFile.getJarEntry(configFile);
-        if (entry == null) {
-            throw new IllegalArgumentException("invalid flink connector");
-        }
-        List<String> factories = new ArrayList<>(0);
-        try (InputStream inputStream = jarFile.getInputStream(entry)) {
-            Scanner scanner = new Scanner(new InputStreamReader(inputStream));
-            while (scanner.hasNextLine()) {
-                String line = scanner.nextLine().trim();
-                if (line.length() > 0 && !line.startsWith("#")) {
-                    factories.add(line);
-                }
+        try (JarFile jarFile = new JarFile(connector)) {
+            JarEntry entry = jarFile.getJarEntry(configFile);
+            if (entry == null) {
+                throw new IllegalArgumentException("invalid flink connector");
             }
-            scanner.close();
+            List<String> factories = new ArrayList<>(0);
+            try (InputStream inputStream = jarFile.getInputStream(entry)) {
+                Scanner scanner = new Scanner(new InputStreamReader(inputStream));
+                while (scanner.hasNextLine()) {
+                    String line = scanner.nextLine().trim();
+                    if (line.length() > 0 && !line.startsWith("#")) {
+                        factories.add(line);
+                    }
+                }
+                scanner.close();
+            }
+            return factories;
         }
-        return factories;
     }
 
     private String getOptionDefaultValue(ConfigOption<?> option) {
