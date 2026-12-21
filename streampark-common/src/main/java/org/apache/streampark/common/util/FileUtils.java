@@ -220,8 +220,9 @@ public final class FileUtils {
         if (file1.getAbsolutePath().equals(file2.getAbsolutePath())) {
             return true;
         }
-        try (BufferedInputStream first = new BufferedInputStream(new FileInputStream(file1));
-             BufferedInputStream second = new BufferedInputStream(new FileInputStream(file2))) {
+        try (
+            BufferedInputStream first = new BufferedInputStream(new FileInputStream(file1));
+            BufferedInputStream second = new BufferedInputStream(new FileInputStream(file2))) {
             if (first.available() != second.available()) {
                 return false;
             }
@@ -326,4 +327,3 @@ public final class FileUtils {
         return buffer.toString();
     }
 }
-
