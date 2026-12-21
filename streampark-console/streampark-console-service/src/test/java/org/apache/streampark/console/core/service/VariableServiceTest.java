@@ -20,6 +20,8 @@ package org.apache.streampark.console.core.service;
 import org.apache.streampark.console.SpringUnitTestBase;
 import org.apache.streampark.console.core.entity.Variable;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +31,15 @@ class VariableServiceTest extends SpringUnitTestBase {
 
     @Autowired
     private VariableService variableService;
+
+    /**
+     * The in-memory database and the Spring context outlive a test, and t_variable has a unique key on (team_id,
+     * variable_code), so remove the variables a test saved before the next test or a rerun saves them again.
+     */
+    @AfterEach
+    void cleanTestRecordsInDatabase() {
+        variableService.remove(new QueryWrapper<>());
+    }
 
     /** Test whether the variable will be replaced normally */
     @Test
