@@ -31,6 +31,7 @@ import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.ipc.RPC;
 
 import java.io.ByteArrayOutputStream;
+import java.io.DataInput;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -184,12 +185,21 @@ public final class HdfsUtils {
 
     public static void downToLocal(String hdfsPath, String localPath) throws IOException {
         Path path = getPath(hdfsPath);
-        FSDataInputStream input = HadoopUtils.hdfs().open(path);
+        try (FSDataInputStream input = HadoopUtils.hdfs().open(path)) {
+            writeUtfToLocal(input, localPath);
+        }
+    }
+
+    /**
+     * Reads a single UTF record from {@code input} and writes it to {@code localPath}. The local
+     * file is only opened (and truncated) after the record has been read successfully, so a
+     * truncated or corrupt input leaves an existing local file untouched.
+     */
+    static void writeUtfToLocal(DataInput input, String localPath) throws IOException {
         String content = input.readUTF();
-        FileWriter fw = new FileWriter(localPath);
-        fw.write(content);
-        fw.close();
-        input.close();
+        try (FileWriter fw = new FileWriter(localPath)) {
+            fw.write(content);
+        }
     }
 
     private static Path getPath(String hdfsPath) {
