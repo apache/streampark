@@ -35,3 +35,6 @@ insert into "public"."t_role_menu" (role_id, menu_id) values (100002, 130204);
 insert into "public"."t_role_menu" (role_id, menu_id) values (100002, 130301);
 insert into "public"."t_role_menu" (role_id, menu_id) values (100002, 130302);
 insert into "public"."t_role_menu" (role_id, menu_id) values (100002, 130303);
+
+-- Preserve the application-supplied modification time.
+drop trigger if exists "streampark_t_flink_app_modify_time_tri" on "public"."t_flink_app";
