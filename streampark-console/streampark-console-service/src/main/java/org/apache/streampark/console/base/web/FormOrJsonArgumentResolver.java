@@ -36,6 +36,7 @@ import javax.validation.ConstraintViolationException;
 import javax.validation.Valid;
 import javax.validation.Validator;
 
+import java.util.Locale;
 import java.util.Set;
 
 /** Resolves {@link FormOrJson} controller parameters from form fields or JSON body. */
@@ -87,7 +88,7 @@ public class FormOrJsonArgumentResolver implements HandlerMethodArgumentResolver
 
     private static boolean isJsonRequest(HttpServletRequest request) {
         String contentType = request.getContentType();
-        return StringUtils.isNotBlank(contentType) && contentType.toLowerCase().contains("application/json");
+        return StringUtils.isNotBlank(contentType) && contentType.toLowerCase(Locale.ROOT).contains("application/json");
     }
 
     private void validateTarget(Object target) {
